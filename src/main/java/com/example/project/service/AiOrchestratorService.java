@@ -17,9 +17,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 
 @Slf4j
@@ -28,14 +28,14 @@ import java.util.concurrent.ExecutorService;
 public class AiOrchestratorService {
 
     private final ObjectMapper objectMapper;
-    private final AiPostProcessingService postProcessingService;
-    private final CalendarClient calendarClient;
-    private final Executor executor;
     private final AiCacheService aiCacheService;
     private final EventCacheService eventCacheService;
+    private final ChatRedisService chatRedisService;
+    private final AiPostProcessingService postProcessingService;
+    private final CalendarClient calendarClient;
+    private final ChatHistoryService chatHistoryService;
+    private final ExecutorService executor;
 
-    //TODO заменять токен по его истечению
-    //TODO Зайти Google OAuth2 Playground -> вставить в поиск https://www.googleapis.com/auth/calendar.events -> получить токен.
     @Value("${google.calendar.test-token}")
     private String testGoogleToken;
 
@@ -44,25 +44,22 @@ public class AiOrchestratorService {
 
     public String processRequest(String userMessage, UUID userId) {
 
-        log.info("AI Orchestrator processing message for user: {}", userId);
+        log.info("AI processing for user: {}", userId);
+
+        chatRedisService.addUserMessage(userId, userMessage);
 
         String cachedAi = aiCacheService.getCachedResponse(userMessage);
-
         if (cachedAi != null) {
             log.info("⚡ AI CACHE HIT");
             return cachedAi;
         }
 
         String systemPrompt = """
-            Ты — AI-ассистент Cally. Твоя задача — помогать пользователю управлять календарем и отвечать на вопросы.
-            
-            ПРАВИЛА ОФОРМЛЕНИЯ ВСТРЕЧ:
-            Если пользователь хочет создать встречу, ты должен проявить креативность и профессионализм:
-            1. Title: Сделай заголовок лаконичным, но понятным.
-            2. Description: Вежливое и подробное описание.
-            3. Time: Если указано 'завтра', вычисли дату.
-            
-            ОТВЕТ В ФОРМАТЕ JSON:
+            Ты — AI-ассистент Cally.
+
+            Формат ответа:
+
+            Если команда:
             {
               "isCommand": true,
               "reply": "...",
@@ -74,18 +71,20 @@ public class AiOrchestratorService {
                 "participantsEmails": ["email1@example.com"]
               }
             }
-            
-            Если это обычный диалог:
+
+            Если нет:
             { "isCommand": false, "reply": "..." }
-            
-            ТЕКУЩЕЕ ВРЕМЯ: """ + LocalDateTime.now();
+
+            Текущее время: """ + LocalDateTime.now();
 
         try {
             Client client = Client.builder().apiKey(apiKey).build();
 
+            String context = buildContext(userId);
+
             GenerateContentResponse response = client.models.generateContent(
                     "gemini-2.5-flash",
-                    systemPrompt + "\n\nUser: " + userMessage,
+                    systemPrompt + "\n\nCHAT HISTORY:\n" + context + "\n\nUser: " + userMessage,
                     null
             );
 
@@ -102,50 +101,70 @@ public class AiOrchestratorService {
 
             aiCacheService.cacheResponse(userMessage, reply);
 
-            if (decision.isCommand() && decision.getEventData() != null) {
+            chatRedisService.addAiMessage(userId, reply);
 
-                CalendarEventDto dto = decision.getEventData();
+            chatHistoryService.save(userId, userMessage, reply);
 
-                dto.setUserId(userId);
-                dto.setEventStatus(EventStatus.PLANNED);
-                dto.setEventType(EventType.TASK);
-                dto.setGoogleAccessToken(testGoogleToken);
-
-                CalendarEventDto cachedEvent = eventCacheService.get(userId, dto);
-
-                if (cachedEvent != null) {
-                    log.info("⚡ EVENT CACHE HIT - skipping creation");
-                    return reply;
-                }
-
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        log.info("🚀 [ASYNC] Creating event: {}", dto.getTitle());
-
-                        postProcessingService.process(dto, userMessage);
-                        calendarClient.createEvent(dto);
-
-                        eventCacheService.save(userId, dto);
-
-                        log.info("✅ Event created");
-                    } catch (Exception e) {
-                        log.error("❌ Event error: {}", e.getMessage());
-                    }
-                }, executor);
-
+            if (!decision.isCommand() || decision.getEventData() == null) {
+                return reply;
             }
+
+            CalendarEventDto dto = decision.getEventData();
+
+            dto.setUserId(userId);
+            dto.setEventStatus(EventStatus.PLANNED);
+            dto.setEventType(EventType.TASK);
+            dto.setGoogleAccessToken(testGoogleToken);
+
+            CalendarEventDto cachedEvent = eventCacheService.get(userId, dto);
+            if (cachedEvent != null) {
+                log.info("⚡ EVENT CACHE HIT - skipping creation");
+                return reply;
+            }
+
+            CompletableFuture.runAsync(() -> {
+                try {
+                    log.info("🚀 Creating event: {}", dto.getTitle());
+
+                    postProcessingService.process(dto, userMessage);
+                    calendarClient.createEvent(dto);
+
+                    eventCacheService.save(userId, dto);
+
+                    log.info("✅ Event created successfully");
+
+                } catch (Exception e) {
+                    log.error("❌ Event creation error: {}", e.getMessage(), e);
+                }
+            }, executor);
 
             return reply;
 
         } catch (Exception e) {
-            log.error("AI Error: {}", e.getMessage());
-            return "Извини, возникла техническая ошибка.";
+            log.error("AI ERROR", e);
+            return "Извини, техническая ошибка.";
         }
+    }
+
+    private String buildContext(UUID userId) {
+
+        List<Object> messages = chatRedisService.getLastMessages(userId);
+
+        if (messages == null || messages.isEmpty()) {
+            return "";
+        }
+
+        return messages.stream()
+                .map(Object::toString)
+                .reduce((a, b) -> a + "\n" + b)
+                .orElse("");
     }
 
     private String cleanJson(String raw) {
         if (raw == null) return "{}";
-        return raw.replaceAll("(?s)```json(.*?)```", "$1")
+
+        return raw
+                .replaceAll("(?s)```json(.*?)```", "$1")
                 .replaceAll("```", "")
                 .trim();
     }
@@ -154,7 +173,9 @@ public class AiOrchestratorService {
     private static class AiDecision {
         @JsonProperty("isCommand")
         private boolean isCommand;
+
         private String reply;
+
         private CalendarEventDto eventData;
     }
 }
