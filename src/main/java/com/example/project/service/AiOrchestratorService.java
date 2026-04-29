@@ -1,5 +1,7 @@
 package com.example.project.service;
 
+import com.example.project.cache.AiCacheService;
+import com.example.project.cache.EventCacheService;
 import com.example.project.clients.CalendarClient;
 import com.example.project.dto.CalendarEventDto;
 import com.example.project.enums.EventStatus;
@@ -8,6 +10,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.genai.Client;
 import com.google.genai.types.GenerateContentResponse;
+import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,92 +18,139 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AiOrchestratorService {
 
-    private final CalendarClient calendarClient;
     private final ObjectMapper objectMapper;
-
+    private final AiPostProcessingService postProcessingService;
+    private final CalendarClient calendarClient;
+    private final Executor executor;
+    private final AiCacheService aiCacheService;
+    private final EventCacheService eventCacheService;
 
     //TODO заменять токен по его истечению
     //TODO Зайти Google OAuth2 Playground -> вставить в поиск https://www.googleapis.com/auth/calendar.events -> получить токен.
-
     @Value("${google.calendar.test-token}")
     private String testGoogleToken;
 
     @Value("${gemini.api.key}")
     private String apiKey;
+
     public String processRequest(String userMessage, UUID userId) {
+
         log.info("AI Orchestrator processing message for user: {}", userId);
 
+        String cachedAi = aiCacheService.getCachedResponse(userMessage);
+
+        if (cachedAi != null) {
+            log.info("⚡ AI CACHE HIT");
+            return cachedAi;
+        }
+
         String systemPrompt = """
-            Ты - AI ассистент Cally. Твоя задача - помогать пользователю.
-            Если пользователь хочет создать событие/встречу, ты ДОЛЖЕН вернуть ТОЛЬКО JSON:
+            Ты — AI-ассистент Cally. Твоя задача — помогать пользователю управлять календарем и отвечать на вопросы.
+            
+            ПРАВИЛА ОФОРМЛЕНИЯ ВСТРЕЧ:
+            Если пользователь хочет создать встречу, ты должен проявить креативность и профессионализм:
+            1. Title: Сделай заголовок лаконичным, но понятным.
+            2. Description: Вежливое и подробное описание.
+            3. Time: Если указано 'завтра', вычисли дату.
+            
+            ОТВЕТ В ФОРМАТЕ JSON:
             {
               "isCommand": true,
-              "reply": "Текст подтверждения",
+              "reply": "...",
               "eventData": {
-                "title": "Заголовок",
-                "description": "Описание",
+                "title": "...",
+                "description": "...",
                 "startTime": "YYYY-MM-DDTHH:mm:ss",
-                "endTime": "YYYY-MM-DDTHH:mm:ss"
+                "endTime": "YYYY-MM-DDTHH:mm:ss",
+                "participantsEmails": ["email1@example.com"]
               }
             }
-            Если это просто вопрос, верни JSON:
-            { "isCommand": false, "reply": "Твой ответ" }
-            Текущее время: """ + LocalDateTime.now();
+            
+            Если это обычный диалог:
+            { "isCommand": false, "reply": "..." }
+            
+            ТЕКУЩЕЕ ВРЕМЯ: """ + LocalDateTime.now();
 
         try {
             Client client = Client.builder().apiKey(apiKey).build();
-            GenerateContentResponse response = client.models.generateContent("gemini-2.5-flash", systemPrompt + "\n\nUser: " + userMessage, null);
 
-            String rawOutput = response.text();
-            String cleanJson = cleanJson(rawOutput);
+            GenerateContentResponse response = client.models.generateContent(
+                    "gemini-2.5-flash",
+                    systemPrompt + "\n\nUser: " + userMessage,
+                    null
+            );
 
-            log.info("Attempting to parse JSON: {}", cleanJson);
+            AiDecision decision = objectMapper.readValue(
+                    cleanJson(response.text()),
+                    AiDecision.class
+            );
 
-            AiDecision decision = objectMapper.readValue(cleanJson, AiDecision.class);
+            if (decision == null) {
+                return "Cally не смогла разобрать запрос.";
+            }
 
-            log.info("Decision object: isCommand={}, hasEventData={}",
-                    decision.isCommand(),
-                    (decision.getEventData() != null));
+            String reply = decision.getReply();
 
+            aiCacheService.cacheResponse(userMessage, reply);
 
-            if (decision != null && decision.isCommand() && decision.getEventData() != null) {
+            if (decision.isCommand() && decision.getEventData() != null) {
+
                 CalendarEventDto dto = decision.getEventData();
+
                 dto.setUserId(userId);
                 dto.setEventStatus(EventStatus.PLANNED);
                 dto.setEventType(EventType.TASK);
-
                 dto.setGoogleAccessToken(testGoogleToken);
-                log.info("🧪 Using manual Google Token for test");
 
-                log.info("➡️ Calling CalendarService with dto: {}", dto);
-                calendarClient.createEvent(dto);
-                log.info("⬅️ CalendarService called successfully");
+                CalendarEventDto cachedEvent = eventCacheService.get(userId, dto);
 
-                return decision.getReply();
+                if (cachedEvent != null) {
+                    log.info("⚡ EVENT CACHE HIT - skipping creation");
+                    return reply;
+                }
+
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        log.info("🚀 [ASYNC] Creating event: {}", dto.getTitle());
+
+                        postProcessingService.process(dto, userMessage);
+                        calendarClient.createEvent(dto);
+
+                        eventCacheService.save(userId, dto);
+
+                        log.info("✅ Event created");
+                    } catch (Exception e) {
+                        log.error("❌ Event error: {}", e.getMessage());
+                    }
+                }, executor);
+
             }
 
-            return decision != null ? decision.getReply() : "Ошибка: пустой ответ от ИИ";
+            return reply;
 
         } catch (Exception e) {
-            log.error("!!! CRITICAL AI ORCHESTRATOR ERROR: {}", e.getMessage(), e);
-            return "Извини, я не смог обработать твой запрос. Ошибка: " + e.getClass().getSimpleName();
+            log.error("AI Error: {}", e.getMessage());
+            return "Извини, возникла техническая ошибка.";
         }
     }
 
     private String cleanJson(String raw) {
         if (raw == null) return "{}";
-        return raw.replaceAll("```json", "")
+        return raw.replaceAll("(?s)```json(.*?)```", "$1")
                 .replaceAll("```", "")
                 .trim();
     }
 
-    @lombok.Data
+    @Data
     private static class AiDecision {
         @JsonProperty("isCommand")
         private boolean isCommand;
