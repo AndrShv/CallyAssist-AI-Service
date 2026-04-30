@@ -1,0 +1,53 @@
+minikube start
+# Сначала нужно собрать JAR файл для нашего приложения, чтобы Docker мог его использовать при сборке образа. Выполняем эту команду в корне проекта:
+mvn clean package -DskipTests
+# Переключаем Docker на контекст миникуба, чтобы он видел твои локальные образы
+eval $(minikube docker-env)
+
+# Собираем образ для нашего приложения, используя Docker внутри миникуба
+docker build -t ai-service:v1 .
+
+# Теперь, когда образ построен, мы можем создать деплоймент и сервис для нашего приложения
+kubectl apply -f k8s/db/
+kubectl apply -f k8s/service/
+
+
+# Проверяем, что все поды запустились
+kubectl get pods
+
+# Если все поды в статусе Running, то мы можем перейти к следующему шагу - настройке порт-форвардинга для доступа к сервису
+# Открываем доступ к бэкенду
+kubectl port-forward service/ai-service 8084:8084
+
+
+
+# Секреты
+kubectl create secret generic ai-service-secrets \
+  --from-literal=DB_PASSWORD='1111' \
+  --from-literal=JWT_SECRET='SuperSecureKeyThatIsLongEnough1234567890orgspringframeworkbootSpringApplication' \
+  --from-literal=GEMINI_API_KEY='-----' \
+  --from-literal=SMTP_PASSWORD='nghf dltk oiaf cyag' \
+  --from-literal=GOOGLE_CLIENT_SECRET='---' \
+  --from-literal=RABBIT_PASSWORD='guest'
+
+# Что б обновить секреты, удаляем старые и создаем новые с обновленными значениями. Важно: при удалении секрета, все поды, которые его используют, могут перестать работать, пока не будут перезапущены с новым секретом. Поэтому после обновления секрета, рекомендуется перезапустить поды, чтобы они начали использовать новые значения.
+# 1. Удаляем старый секрет
+kubectl delete secret ai-service-secrets
+
+# 2. Создаем заново с обновленным значением
+kubectl create secret generic ai-service-secrets \
+  --from-literal=DB_PASSWORD='1111' \
+  --from-literal=JWT_SECRET='...' \
+  --from-literal=RABBIT_PASSWORD='guest' \
+  --from-literal=SMTP_PASSWORD='...' \
+  --from-literal=GOOGLE_CLIENT_SECRET='НОВЫЙ_СЕКРЕТ_ЗДЕСЬ' \
+  --from-literal=GOOGLE_TOKEN='---'
+
+
+
+# Что бы обновить образ, нужно сначала удалить старый образ из миникуба, а затем построить новый. Вот как это сделать:
+1) Пересобери JAR:  mvn clean package -DskipTests
+2) Обнови образ в Minikube:   eval $(minikube docker-env)
+3) Обновить версию в Deployment:   docker build -t ai-service:v1 .
+4) Подставь новый Image:  kubectl set image deployment/ai-service ai-service=ai-service:v2
+3) Перезапусти под:   kubectl rollout restart deployment ai-service
