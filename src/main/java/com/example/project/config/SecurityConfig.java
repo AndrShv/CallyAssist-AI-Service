@@ -43,7 +43,8 @@ public class SecurityConfig {
             "/api/subscription/**",
             "/api/chat-message/**",
             "/api/feedback/**",
-            "/api/events/**"
+            "/api/events/**",
+            "/api/ai/**"
     };
 
     @Bean
@@ -53,7 +54,6 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
-                        .requestMatchers("/api/ai/**").authenticated()
                         .anyRequest().authenticated()
                 )
                .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);

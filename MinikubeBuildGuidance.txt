@@ -5,7 +5,7 @@ mvn clean package -DskipTests
 eval $(minikube docker-env)
 
 # Собираем образ для нашего приложения, используя Docker внутри миникуба
-docker build -t ai-service:v2 .
+docker build -t ai-service:v1 .
 
 # Теперь, когда образ построен, мы можем создать деплоймент и сервис для нашего приложения
 kubectl apply -f k8s/db/
@@ -22,27 +22,26 @@ kubectl port-forward service/ai-service 8084:8084
 
 
 # Секреты
-kubectl create secret generic calendar-service-secrets \
+kubectl create secret generic ai-service-secrets \
   --from-literal=DB_PASSWORD='1111' \
   --from-literal=JWT_SECRET='SuperSecureKeyThatIsLongEnough1234567890orgspringframeworkbootSpringApplication' \
-  --from-literal=GEMINI_API_KEY='--GEMINI_API_KEY--' \
+  --from-literal=GEMINI_API_KEY='-----' \
   --from-literal=SMTP_PASSWORD='nghf dltk oiaf cyag' \
-  --from-literal=GOOGLE_CLIENT_SECRET='--GOOGLE_CLIENT_SECRET--' \
+  --from-literal=GOOGLE_CLIENT_SECRET='---' \
   --from-literal=RABBIT_PASSWORD='guest'
 
 # Что б обновить секреты, удаляем старые и создаем новые с обновленными значениями. Важно: при удалении секрета, все поды, которые его используют, могут перестать работать, пока не будут перезапущены с новым секретом. Поэтому после обновления секрета, рекомендуется перезапустить поды, чтобы они начали использовать новые значения.
 # 1. Удаляем старый секрет
-kubectl delete secret calendar-service-secrets
+kubectl delete secret ai-service-secrets
 
 # 2. Создаем заново с обновленным значением
-kubectl create secret generic calendar-service-secrets \
+kubectl create secret generic ai-service-secrets \
   --from-literal=DB_PASSWORD='1111' \
   --from-literal=JWT_SECRET='...' \
   --from-literal=RABBIT_PASSWORD='guest' \
   --from-literal=SMTP_PASSWORD='...' \
-  --from-literal=GOOGLE_CLIENT_SECRET='НОВЫЙ_СЕКРЕТ_ЗДЕСЬ'
-
-
+  --from-literal=GOOGLE_CLIENT_SECRET='НОВЫЙ_СЕКРЕТ_ЗДЕСЬ' \
+  --from-literal=GOOGLE_TOKEN='---'
 
 
 
