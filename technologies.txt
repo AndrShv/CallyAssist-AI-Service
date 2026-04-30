@@ -1,0 +1,4 @@
+# Redis —  Кеш AI ответов, Кеш событий
+# RabbitMQ —  Пост обработка событий
+// Rate limiting
+# AWS - Amazon RDS(mysql), Amazon S3, Amazon SES, Amazon ElastiCache, Amazon ECS/Amazon EC2

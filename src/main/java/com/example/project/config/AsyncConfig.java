@@ -10,21 +10,24 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+
 @Configuration
 @EnableAsync
 public class AsyncConfig {
-    @Bean
-    public Executor taskExecutor() {
+
+    @Bean(name = "aiTaskExecutor")
+    public Executor aiTaskExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(5);
         executor.setMaxPoolSize(10);
         executor.setQueueCapacity(500);
-        executor.setThreadNamePrefix("ChatAsync-");
+        executor.setThreadNamePrefix("AiAsync-");
         executor.initialize();
+
         return new DelegatingSecurityContextExecutor(executor);
     }
     @Bean
-    public ExecutorService virtualThreadExecutor() {
+    public ExecutorService executorService() {
         return Executors.newVirtualThreadPerTaskExecutor();
     }
 }
