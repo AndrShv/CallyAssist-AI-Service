@@ -3,8 +3,10 @@ package com.example.project.dto;
 
 import com.example.project.enums.EventStatus;
 import com.example.project.enums.EventType;
+import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -12,6 +14,8 @@ import java.util.UUID;
 
 @Data
 @Builder
+@NoArgsConstructor  
+@AllArgsConstructor
 public class CalendarEventDto {
 
     private UUID id;
