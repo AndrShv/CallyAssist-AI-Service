@@ -38,7 +38,6 @@ public class AiOrchestratorService {
     private final ChatHistoryService chatHistoryService;
     private final ExecutorService executor;
 
-
     //TODO  https://developers.google.com/oauthplayground -> ввести  https://www.googleapis.com/auth/calendar.events и получить  Access Token,
     @Value("${google.calendar.token}")
     private String googleToken;
@@ -51,123 +50,141 @@ public class AiOrchestratorService {
 
         chatRedisService.addUserMessage(userId, userMessage);
 
-        // ── Кэш ответа ────────────────────────────────────────────
         String cachedAi = aiCacheService.getCachedResponse(userMessage);
         if (cachedAi != null) {
             log.info("⚡ AI CACHE HIT");
             return cachedAi;
         }
 
-        // ── Достаём JWT ДО async — пока в основном HTTP-потоке ────
-        final String authHeader = extractAuthHeader();
+        String headerFromRequest = extractAuthHeader();
+        final String authHeader = (headerFromRequest != null)
+                ? headerFromRequest
+                : (googleToken != null ? (googleToken.startsWith("Bearer ") ? googleToken : "Bearer " + googleToken) : null);
+
         if (authHeader == null) {
-            log.warn("No Authorization header found in current request");
+            log.warn("⚠️ No authentication token available (request header and config are empty)");
         }
 
         String systemPrompt = """
-                Ты — AI-ассистент Cally.
- 
-                Формат ответа:
- 
-                Если команда:
-                {
-                  "isCommand": true,
-                  "reply": "...",
-                  "eventData": {
-                    "title": "...",
-                    "description": "...",
-                    "startTime": "YYYY-MM-DDTHH:mm:ss",
-                    "endTime": "YYYY-MM-DDTHH:mm:ss",
-                    "participantsEmails": ["email1@example.com"]
-                  }
-                }
- 
-                Если нет:
-                { "isCommand": false, "reply": "..." }
- 
-                Текущее время: """ + LocalDateTime.now();
+        Ты — AI-ассистент Cally. Ты управляешь календарем.
+        ОБЯЗАТЕЛЬНО ОТВЕЧАЙ ТОЛЬКО В ФОРМАТЕ JSON.
+        
+        ПРАВИЛА ЗАПОЛНЕНИЯ ПОЛЕЙ:
+        1. Если пользователь не указал тему (title) или сказал что "темы нет", ПРИДУМАЙ её сам на основе контекста, 
+           например: "Встреча [Дата]", "Разговор с мамой" или "Событие [Время]". Поле title НЕ должно быть null.
+        2. Если пользователь говорит "создай" — всегда используй action: CREATE. 
+           Не пытайся обновить старые события, если нет явной просьбы "изменить" или "перенести" существующее.
+        
+        Доступные действия (action):
+        - CREATE: создать новое событие.
+        - UPDATE: изменить (нужен eventId).
+        - DELETE: удалить (нужен eventId).
+
+        Формат ответа:
+        {
+          "isCommand": true,
+          "action": "CREATE",
+          "eventId": "UUID",
+          "reply": "Твой ответ пользователю здесь",
+          "eventData": { "title": "...", "startTime": "...", "endTime": "...", ... }
+        }
+        Если ты просто общаешься:
+        { "isCommand": false, "reply": "Текст" }
+
+        Текущее время: """ + LocalDateTime.now();
 
         try {
             Client client = Client.builder().apiKey(apiKey).build();
-
-            String context = buildContext(userId);
+            String context = buildContext(userId, authHeader);
 
             GenerateContentResponse response = client.models.generateContent(
                     "gemini-2.5-flash",
-                    systemPrompt + "\n\nCHAT HISTORY:\n" + context + "\n\nUser: " + userMessage,
+                    systemPrompt + "\n\n" + context + "\n\nUser: " + userMessage,
                     null
             );
 
-            AiDecision decision = objectMapper.readValue(
-                    cleanJson(response.text()),
-                    AiDecision.class
-            );
+            String rawText = cleanJson(response.text());
 
-            if (decision == null) {
-                return "Cally не смогла разобрать запрос.";
+            AiDecision decision;
+            try {
+                decision = objectMapper.readValue(rawText, AiDecision.class);
+            } catch (Exception jsonEx) {
+                log.warn("AI returned non-JSON response. Raw text: {}", rawText);
+                decision = new AiDecision();
+                decision.setCommand(false);
+                decision.setReply(rawText);
             }
 
             String reply = decision.getReply();
+            if (reply == null || reply.isBlank()) reply = "Я обработал ваш запрос.";
 
             aiCacheService.cacheResponse(userMessage, reply);
             chatRedisService.addAiMessage(userId, reply);
             chatHistoryService.save(userId, userMessage, reply);
 
-            // ── Нет команды — просто возвращаем ответ ─────────────
-            if (!decision.isCommand() || decision.getEventData() == null) {
+            if (!decision.isCommand()) {
                 return reply;
             }
 
-            // ── Есть команда — создаём событие ────────────────────
-            CalendarEventDto dto = decision.getEventData();
-            dto.setUserId(userId);
-            dto.setEventStatus(EventStatus.PLANNED);
-            dto.setEventType(EventType.TASK);
-            dto.setGoogleAccessToken(googleToken);
-
-            CalendarEventDto cachedEvent = eventCacheService.get(userId, dto);
-            if (cachedEvent != null) {
-                log.info("⚡ EVENT CACHE HIT - skipping creation");
-                return reply;
-            }
-
+            AiDecision finalDecision = decision;
             CompletableFuture.runAsync(() -> {
                 try {
-                    log.info("🚀 Creating event async: {}", dto.getTitle());
-
-                    postProcessingService.process(dto, userMessage);
-
-                    if (authHeader != null) {
-                        calendarClient.createEvent(dto);
-                    } else {
-                        log.error("❌ Cannot create calendar event — no auth token available");
+                    if (authHeader == null) {
+                        log.error("❌ Cannot execute command: No auth token found anywhere");
                         return;
                     }
 
-                    eventCacheService.save(userId, dto);
+                    String action = finalDecision.getAction();
+                    if (action == null) return;
 
-                    log.info("✅ Event created successfully: {}", dto.getTitle());
+                    switch (action.toUpperCase()) {
+                        case "DELETE" -> {
+                            if (finalDecision.getEventId() != null) {
+                                calendarClient.deleteEvent(authHeader, UUID.fromString(finalDecision.getEventId()));
+                                log.info("✅ Event deleted: {}", finalDecision.getEventId());
+                            }
+                        }
+                        case "UPDATE" -> {
+                            if (finalDecision.getEventId() != null && finalDecision.getEventData() != null) {
+                                CalendarEventDto updateDto = finalDecision.getEventData();
+                                updateDto.setId(UUID.fromString(finalDecision.getEventId()));
+                                calendarClient.updateEvent(authHeader, updateDto);
+                                log.info("✅ Event updated: {}", finalDecision.getEventId());
+                            }
+                        }
+                        case "CREATE" -> {
+                            if (finalDecision.getEventData() != null) {
+                                CalendarEventDto dto = finalDecision.getEventData();
+                                dto.setUserId(userId);
 
+                                if (dto.getTitle() == null || dto.getTitle().isBlank()) {
+                                    String generatedTitle = "Событие " + LocalDateTime.now().toLocalDate();
+                                    dto.setTitle(generatedTitle);
+                                    log.info("Empty title replaced with: {}", generatedTitle);
+                                }
+
+                                calendarClient.createEvent(authHeader, dto);
+                                log.info("✅ Event created: {}", dto.getTitle());
+                            }
+                        }
+                    }
                 } catch (Exception e) {
-                    log.error("❌ Event creation error: {}", e.getMessage(), e);
+                    log.error("❌ Async Command Error: {}", e.getMessage());
                 }
             }, executor);
 
             return reply;
 
         } catch (Exception e) {
-            log.error("AI ERROR", e);
-            return "Извини, техническая ошибка.";
+            log.error("CRITICAL AI ERROR", e);
+            return "Извини, возникла техническая ошибка при обработке запроса.";
         }
     }
-
     // ── Helpers ────────────────────────────────────────────────────
 
     /**
      * Извлекает Authorization заголовок из текущего HTTP запроса.
      * Вызывать ТОЛЬКО из основного HTTP-потока, не из async!
-     *
-     * @return полный заголовок "Bearer eyJ..." или null
      */
     private String extractAuthHeader() {
         try {
@@ -183,7 +200,7 @@ public class AiOrchestratorService {
 
             if (auth != null && auth.startsWith("Bearer ")) {
                 log.debug("JWT token extracted successfully");
-                return auth;
+                return auth; // возвращаем полный "Bearer eyJ..."
             }
 
             return null;
@@ -194,13 +211,35 @@ public class AiOrchestratorService {
         }
     }
 
-    private String buildContext(UUID userId) {
+    /**
+     * Строит контекст для Gemini: история чата + текущие события пользователя.
+     * authHeader нужен для getMyEvents() т.к. тоже вызывается из основного потока.
+     */
+    private String buildContext(UUID userId, String authHeader) {
         List<Object> messages = chatRedisService.getLastMessages(userId);
-        if (messages == null || messages.isEmpty()) return "";
-        return messages.stream()
-                .map(Object::toString)
-                .reduce((a, b) -> a + "\n" + b)
-                .orElse("");
+        String history = (messages != null) ? messages.toString() : "";
+
+        String currentEventsJson = "";
+        try {
+            if (authHeader != null) {
+                // Передаём authHeader явно
+                List<CalendarEventDto> myEvents = calendarClient.getMyEvents(authHeader);
+
+                if (myEvents != null && !myEvents.isEmpty()) {
+                    currentEventsJson = "\nCURRENT USER EVENTS (JSON):\n"
+                            + objectMapper.writeValueAsString(myEvents);
+                } else {
+                    currentEventsJson = "\nCURRENT USER EVENTS: No events found.";
+                }
+            } else {
+                currentEventsJson = "\nCURRENT USER EVENTS: Data unavailable (no auth).";
+            }
+        } catch (Exception e) {
+            log.error("Failed to fetch events for AI context: {}", e.getMessage());
+            currentEventsJson = "\nCURRENT USER EVENTS: Data unavailable.";
+        }
+
+        return "CHAT HISTORY:\n" + history + "\n" + currentEventsJson;
     }
 
     private String cleanJson(String raw) {
@@ -215,6 +254,8 @@ public class AiOrchestratorService {
     private static class AiDecision {
         @JsonProperty("isCommand")
         private boolean isCommand;
+        private String action;
+        private String eventId;
         private String reply;
         private CalendarEventDto eventData;
     }

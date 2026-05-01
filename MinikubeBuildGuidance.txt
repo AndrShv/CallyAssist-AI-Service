@@ -43,7 +43,7 @@ kubectl create secret generic ai-service-secrets \
   --from-literal=GOOGLE_CLIENT_SECRET='НОВЫЙ_СЕКРЕТ_ЗДЕСЬ' \
   --from-literal=GOOGLE_TOKEN='---'
 
-
+kubectl patch secret ai-service-secrets -p "{\"data\":{\"GOOGLE_TOKEN\":\"$(echo -n '=================' | base64 | tr -d '\n')\"}}"
 
 # Что бы обновить образ, нужно сначала удалить старый образ из миникуба, а затем построить новый. Вот как это сделать:
 1) Пересобери JAR:  mvn clean package -DskipTests
