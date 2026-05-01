@@ -6,6 +6,7 @@ import com.example.project.clients.CalendarClient;
 import com.example.project.dto.CalendarEventDto;
 import com.example.project.enums.EventStatus;
 import com.example.project.enums.EventType;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.genai.Client;
@@ -19,6 +20,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +40,6 @@ public class AiOrchestratorService {
     private final ChatHistoryService chatHistoryService;
     private final ExecutorService executor;
 
-    //TODO  https://developers.google.com/oauthplayground -> ввести  https://www.googleapis.com/auth/calendar.events и получить  Access Token,
     @Value("${google.calendar.token}")
     private String googleToken;
 
@@ -56,42 +57,45 @@ public class AiOrchestratorService {
             return cachedAi;
         }
 
-        String headerFromRequest = extractAuthHeader();
-        final String authHeader = (headerFromRequest != null)
-                ? headerFromRequest
-                : (googleToken != null ? (googleToken.startsWith("Bearer ") ? googleToken : "Bearer " + googleToken) : null);
-
+        final String authHeader = extractAuthHeader();
         if (authHeader == null) {
-            log.warn("⚠️ No authentication token available (request header and config are empty)");
+            log.warn("⚠️ No Authorization header — calendar sync will use google token");
         }
 
         String systemPrompt = """
-        Ты — AI-ассистент Cally. Ты управляешь календарем.
-        ОБЯЗАТЕЛЬНО ОТВЕЧАЙ ТОЛЬКО В ФОРМАТЕ JSON.
-        
-        ПРАВИЛА ЗАПОЛНЕНИЯ ПОЛЕЙ:
-        1. Если пользователь не указал тему (title) или сказал что "темы нет", ПРИДУМАЙ её сам на основе контекста, 
-           например: "Встреча [Дата]", "Разговор с мамой" или "Событие [Время]". Поле title НЕ должно быть null.
-        2. Если пользователь говорит "создай" — всегда используй action: CREATE. 
-           Не пытайся обновить старые события, если нет явной просьбы "изменить" или "перенести" существующее.
-        
-        Доступные действия (action):
-        - CREATE: создать новое событие.
-        - UPDATE: изменить (нужен eventId).
-        - DELETE: удалить (нужен eventId).
-
-        Формат ответа:
-        {
-          "isCommand": true,
-          "action": "CREATE",
-          "eventId": "UUID",
-          "reply": "Твой ответ пользователю здесь",
-          "eventData": { "title": "...", "startTime": "...", "endTime": "...", ... }
-        }
-        Если ты просто общаешься:
-        { "isCommand": false, "reply": "Текст" }
-
-        Текущее время: """ + LocalDateTime.now();
+                Ты — AI-ассистент Cally. Управляешь календарём пользователя.
+                
+                КРИТИЧЕСКИ ВАЖНО: Возвращай ТОЛЬКО чистый JSON без markdown, без ```json, без пояснений.
+                
+                Правила:
+                1. Поле "participantsEmails" ВСЕГДА массив строк: ["email@test.com"] или []. Никогда не строка.
+                2. Поле "title" НИКОГДА не может быть null. Придумай название сам если не указано.
+                3. "endTime" = startTime + duration. Если сказано "на 2 часа с 14:00" → endTime = "16:00:00".
+                4. "duration" = разница в минутах между startTime и endTime.
+                5. Если пользователь говорит "создай" → action = "CREATE" всегда.
+                6. Для UPDATE/DELETE → нужен eventId из списка событий пользователя.
+                
+                Формат для команд:
+                {
+                  "isCommand": true,
+                  "action": "CREATE",
+                  "eventId": null,
+                  "reply": "Текст ответа пользователю",
+                  "eventData": {
+                    "title": "Название встречи",
+                    "description": "Описание",
+                    "startTime": "2026-05-03T14:00:00",
+                    "endTime": "2026-05-03T15:00:00",
+                    "duration": 60.0,
+                    "participantsEmails": ["email@example.com"],
+                    "timezone": "Europe/Kyiv"
+                  }
+                }
+                
+                Формат для обычного ответа:
+                { "isCommand": false, "reply": "Твой ответ" }
+                
+                Текущее время: """ + LocalDateTime.now();
 
         try {
             Client client = Client.builder().apiKey(apiKey).build();
@@ -104,19 +108,14 @@ public class AiOrchestratorService {
             );
 
             String rawText = cleanJson(response.text());
+            log.debug("Gemini raw response: {}", rawText);
 
-            AiDecision decision;
-            try {
-                decision = objectMapper.readValue(rawText, AiDecision.class);
-            } catch (Exception jsonEx) {
-                log.warn("AI returned non-JSON response. Raw text: {}", rawText);
-                decision = new AiDecision();
-                decision.setCommand(false);
-                decision.setReply(rawText);
-            }
+            AiDecision decision = parseDecision(rawText);
 
             String reply = decision.getReply();
-            if (reply == null || reply.isBlank()) reply = "Я обработал ваш запрос.";
+            if (reply == null || reply.isBlank()) {
+                reply = "Понял, обрабатываю ваш запрос.";
+            }
 
             aiCacheService.cacheResponse(userMessage, reply);
             chatRedisService.addAiMessage(userId, reply);
@@ -126,50 +125,93 @@ public class AiOrchestratorService {
                 return reply;
             }
 
-            AiDecision finalDecision = decision;
+            final AiDecision finalDecision = decision;
+            final String finalReply = reply;
+
             CompletableFuture.runAsync(() -> {
                 try {
-                    if (authHeader == null) {
-                        log.error("❌ Cannot execute command: No auth token found anywhere");
+                    String action = finalDecision.getAction();
+                    if (action == null) {
+                        log.warn("Action is null in decision");
                         return;
                     }
 
-                    String action = finalDecision.getAction();
-                    if (action == null) return;
-
                     switch (action.toUpperCase()) {
+
                         case "DELETE" -> {
-                            if (finalDecision.getEventId() != null) {
-                                calendarClient.deleteEvent(authHeader, UUID.fromString(finalDecision.getEventId()));
-                                log.info("✅ Event deleted: {}", finalDecision.getEventId());
+                            String eventId = finalDecision.getEventId();
+                            if (eventId == null || eventId.isBlank()) {
+                                log.error("❌ DELETE: eventId is missing");
+                                return;
                             }
+                            log.info("🗑️ Deleting event: {}", eventId);
+                            calendarClient.deleteEvent(authHeader, UUID.fromString(eventId));
+                            log.info("✅ Event deleted: {}", eventId);
                         }
+
                         case "UPDATE" -> {
-                            if (finalDecision.getEventId() != null && finalDecision.getEventData() != null) {
-                                CalendarEventDto updateDto = finalDecision.getEventData();
-                                updateDto.setId(UUID.fromString(finalDecision.getEventId()));
-                                calendarClient.updateEvent(authHeader, updateDto);
-                                log.info("✅ Event updated: {}", finalDecision.getEventId());
+                            String eventId = finalDecision.getEventId();
+                            CalendarEventDto updateDto = finalDecision.getEventData();
+                            if (eventId == null || updateDto == null) {
+                                log.error("❌ UPDATE: eventId or eventData is missing");
+                                return;
                             }
+                            updateDto.setId(UUID.fromString(eventId));
+                            log.info("✏️ Updating event: {}", eventId);
+                            calendarClient.updateEvent(authHeader, updateDto);
+                            log.info("✅ Event updated: {}", eventId);
                         }
+
                         case "CREATE" -> {
-                            if (finalDecision.getEventData() != null) {
-                                CalendarEventDto dto = finalDecision.getEventData();
-                                dto.setUserId(userId);
-
-                                if (dto.getTitle() == null || dto.getTitle().isBlank()) {
-                                    String generatedTitle = "Событие " + LocalDateTime.now().toLocalDate();
-                                    dto.setTitle(generatedTitle);
-                                    log.info("Empty title replaced with: {}", generatedTitle);
-                                }
-
-                                calendarClient.createEvent(authHeader, dto);
-                                log.info("✅ Event created: {}", dto.getTitle());
+                            CalendarEventDto dto = finalDecision.getEventData();
+                            if (dto == null) {
+                                log.error("❌ CREATE: eventData is null");
+                                return;
                             }
+
+                            dto.setUserId(userId);
+                            if (dto.getEventStatus() == null) dto.setEventStatus(EventStatus.PLANNED);
+                            if (dto.getEventType() == null) dto.setEventType(EventType.TASK);
+                            if (dto.getTimezone() == null) dto.setTimezone("Europe/Kyiv");
+                            if (dto.getTitle() == null || dto.getTitle().isBlank()) {
+                                dto.setTitle("Встреча " + LocalDateTime.now().toLocalDate());
+                            }
+
+                            if (dto.getEndTime() == null && dto.getStartTime() != null && dto.getDuration() != null) {
+                                dto.setEndTime(dto.getStartTime().plusMinutes(dto.getDuration().longValue()));
+                                log.info("Computed endTime: {}", dto.getEndTime());
+                            }
+
+                            if (dto.getParticipantsEmails() == null) {
+                                dto.setParticipantsEmails(new ArrayList<>());
+                            }
+
+                            if (googleToken != null && !googleToken.isBlank()) {
+                                dto.setGoogleAccessToken(googleToken);
+                            }
+
+                            CalendarEventDto cached = eventCacheService.get(userId, dto);
+                            if (cached != null) {
+                                log.info("⚡ EVENT CACHE HIT - skipping");
+                                return;
+                            }
+
+                            log.info("📅 Creating event: title={}, start={}, end={}, participants={}",
+                                    dto.getTitle(), dto.getStartTime(), dto.getEndTime(),
+                                    dto.getParticipantsEmails());
+
+                            postProcessingService.process(dto, userMessage);
+                            calendarClient.createEvent(authHeader, dto);
+                            eventCacheService.save(userId, dto);
+
+                            log.info("✅ Event created: {}", dto.getTitle());
                         }
+
+                        default -> log.warn("Unknown action: {}", action);
                     }
+
                 } catch (Exception e) {
-                    log.error("❌ Async Command Error: {}", e.getMessage());
+                    log.error("❌ Async Command Error [{}]: {}", finalDecision.getAction(), e.getMessage(), e);
                 }
             }, executor);
 
@@ -177,69 +219,116 @@ public class AiOrchestratorService {
 
         } catch (Exception e) {
             log.error("CRITICAL AI ERROR", e);
-            return "Извини, возникла техническая ошибка при обработке запроса.";
+            return "Извини, возникла техническая ошибка.";
         }
     }
+
     // ── Helpers ────────────────────────────────────────────────────
 
-    /**
-     * Извлекает Authorization заголовок из текущего HTTP запроса.
-     * Вызывать ТОЛЬКО из основного HTTP-потока, не из async!
-     */
+
+    private AiDecision parseDecision(String rawText) {
+        try {
+            AiDecision decision = objectMapper.readValue(rawText, AiDecision.class);
+            return decision;
+        } catch (Exception e) {
+            log.warn("Standard parse failed: {}. Trying lenient parse.", e.getMessage());
+            try {
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, Object> map = objectMapper.readValue(rawText, java.util.Map.class);
+
+                AiDecision decision = new AiDecision();
+                decision.setCommand(Boolean.TRUE.equals(map.get("isCommand")));
+                decision.setAction(map.get("action") != null ? map.get("action").toString() : null);
+                decision.setEventId(map.get("eventId") != null ? map.get("eventId").toString() : null);
+                decision.setReply(map.get("reply") != null ? map.get("reply").toString() : null);
+
+                // Парсим eventData если есть
+                if (map.get("eventData") instanceof java.util.Map) {
+                    @SuppressWarnings("unchecked")
+                    java.util.Map<String, Object> eventMap = (java.util.Map<String, Object>) map.get("eventData");
+                    CalendarEventDto dto = new CalendarEventDto();
+
+                    dto.setTitle(getString(eventMap, "title"));
+                    dto.setDescription(getString(eventMap, "description"));
+                    dto.setTimezone(getString(eventMap, "timezone"));
+
+                    if (eventMap.get("startTime") != null) {
+                        dto.setStartTime(LocalDateTime.parse(eventMap.get("startTime").toString()));
+                    }
+                    if (eventMap.get("endTime") != null) {
+                        dto.setEndTime(LocalDateTime.parse(eventMap.get("endTime").toString()));
+                    }
+                    if (eventMap.get("duration") instanceof Number n) {
+                        dto.setDuration(n.doubleValue());
+                    }
+
+                    // participantsEmails — может быть строкой или массивом
+                    Object emails = eventMap.get("participantsEmails");
+                    if (emails instanceof List<?> list) {
+                        dto.setParticipantsEmails(list.stream().map(Object::toString).toList());
+                    } else if (emails instanceof String s && !s.isBlank()) {
+                        dto.setParticipantsEmails(List.of(s));
+                    } else {
+                        dto.setParticipantsEmails(new ArrayList<>());
+                    }
+
+                    decision.setEventData(dto);
+                }
+
+                return decision;
+
+            } catch (Exception e2) {
+                log.error("Lenient parse also failed: {}", e2.getMessage());
+                // Возвращаем просто текстовый ответ
+                AiDecision fallback = new AiDecision();
+                fallback.setCommand(false);
+                fallback.setReply(rawText.length() > 200 ? rawText.substring(0, 200) + "..." : rawText);
+                return fallback;
+            }
+        }
+    }
+
+    private String getString(java.util.Map<String, Object> map, String key) {
+        Object val = map.get(key);
+        return val != null ? val.toString() : null;
+    }
+
     private String extractAuthHeader() {
         try {
             ServletRequestAttributes attrs =
                     (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-
-            if (attrs == null) {
-                log.warn("RequestContextHolder is empty — cannot extract token");
-                return null;
-            }
-
+            if (attrs == null) return null;
             String auth = attrs.getRequest().getHeader("Authorization");
-
-            if (auth != null && auth.startsWith("Bearer ")) {
-                log.debug("JWT token extracted successfully");
-                return auth; // возвращаем полный "Bearer eyJ..."
-            }
-
-            return null;
-
+            return (auth != null && auth.startsWith("Bearer ")) ? auth : null;
         } catch (Exception e) {
             log.error("Failed to extract auth header: {}", e.getMessage());
             return null;
         }
     }
 
-    /**
-     * Строит контекст для Gemini: история чата + текущие события пользователя.
-     * authHeader нужен для getMyEvents() т.к. тоже вызывается из основного потока.
-     */
     private String buildContext(UUID userId, String authHeader) {
         List<Object> messages = chatRedisService.getLastMessages(userId);
         String history = (messages != null) ? messages.toString() : "";
 
-        String currentEventsJson = "";
+        String eventsJson = "";
         try {
             if (authHeader != null) {
-                // Передаём authHeader явно
                 List<CalendarEventDto> myEvents = calendarClient.getMyEvents(authHeader);
-
                 if (myEvents != null && !myEvents.isEmpty()) {
-                    currentEventsJson = "\nCURRENT USER EVENTS (JSON):\n"
+                    eventsJson = "\nCURRENT USER EVENTS (JSON):\n"
                             + objectMapper.writeValueAsString(myEvents);
                 } else {
-                    currentEventsJson = "\nCURRENT USER EVENTS: No events found.";
+                    eventsJson = "\nCURRENT USER EVENTS: No events found.";
                 }
             } else {
-                currentEventsJson = "\nCURRENT USER EVENTS: Data unavailable (no auth).";
+                eventsJson = "\nCURRENT USER EVENTS: Data unavailable.";
             }
         } catch (Exception e) {
-            log.error("Failed to fetch events for AI context: {}", e.getMessage());
-            currentEventsJson = "\nCURRENT USER EVENTS: Data unavailable.";
+            log.error("Failed to fetch events: {}", e.getMessage());
+            eventsJson = "\nCURRENT USER EVENTS: Data unavailable.";
         }
 
-        return "CHAT HISTORY:\n" + history + "\n" + currentEventsJson;
+        return "CHAT HISTORY:\n" + history + "\n" + eventsJson;
     }
 
     private String cleanJson(String raw) {
@@ -251,6 +340,7 @@ public class AiOrchestratorService {
     }
 
     @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static class AiDecision {
         @JsonProperty("isCommand")
         private boolean isCommand;
