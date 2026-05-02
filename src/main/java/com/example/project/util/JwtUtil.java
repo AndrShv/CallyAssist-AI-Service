@@ -1,10 +1,8 @@
 package com.example.project.util;
 
-
 import com.example.project.enums.Role;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -30,7 +28,6 @@ public class JwtUtil {
     }
 
     public String generateToken(String email, UUID userId, List<Role> roles) {
-
         List<String> authorities = roles.stream()
                 .map(Enum::name)
                 .collect(Collectors.toList());
@@ -41,10 +38,27 @@ public class JwtUtil {
                 .claim("authorities", authorities)
                 .setIssuedAt(new Date())
                 .setExpiration(new Date(System.currentTimeMillis() + jwtExpirationMs))
-                .signWith(getSigningKey(), SignatureAlgorithm.HS512)
+                .signWith(getSigningKey())
                 .compact();
     }
 
+    public boolean validateToken(String token) {
+        try {
+            getClaims(token);
+            return true;
+        } catch (Exception e) {
+            System.out.println("JWT validation error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private Claims getClaims(String token) {
+        return Jwts.parser()
+                .verifyWith(getSigningKey())
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();              
+    }
 
     public String getEmailFromToken(String token) {
         return getClaims(token).getSubject();
@@ -61,28 +75,9 @@ public class JwtUtil {
         return List.of();
     }
 
-    public boolean validateToken(String token) {
-        try {
-            getClaims(token);
-            return true;
-        } catch (Exception e) {
-            System.out.println("JWT error: " + e.getMessage());
-            return false;
-        }
-    }
-
-    private Claims getClaims(String token) {
-        return Jwts.parser()
-                .setSigningKey(getSigningKey())
-                .build()
-                .parseClaimsJws(token)
-                .getBody();
-    }
-
     public UUID getUserIdFromToken(String token) {
         Claims claims = getClaims(token);
         String userId = claims.get("userId", String.class);
         return UUID.fromString(userId);
     }
 }
-
