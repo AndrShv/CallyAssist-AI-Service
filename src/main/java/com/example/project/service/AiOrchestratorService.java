@@ -39,7 +39,7 @@ public class AiOrchestratorService {
     private final CalendarClient calendarClient;
     private final ChatHistoryService chatHistoryService;
     private final ExecutorService executor;
-
+// TODO https://developers.google.com/oauthplayground/ -> https://www.googleapis.com/auth/calendar.events -> получаешь токен 
     @Value("${google.calendar.token}")
     private String googleToken;
 
