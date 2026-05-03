@@ -1,10 +1,9 @@
 package com.example.project.dto;
 
-
 import com.example.project.enums.EventStatus;
 import com.example.project.enums.EventType;
-import lombok.Builder;
-import lombok.Data;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import lombok.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -12,6 +11,10 @@ import java.util.UUID;
 
 @Data
 @Builder
+@ToString
+@NoArgsConstructor
+@AllArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class CalendarEventDto {
 
     private UUID id;
@@ -36,4 +39,6 @@ public class CalendarEventDto {
 
     private List<String> participantsEmails;
     private String googleAccessToken;
+    private String googleEventId;
+    private String googleMeetLink;
 }
