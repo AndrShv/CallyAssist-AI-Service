@@ -1,5 +1,6 @@
 package com.example.project.clients;
 
+import com.example.project.config.FeignConfig; // Импортируй твой конфиг
 import com.example.project.dto.CalendarEventDto;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.*;
@@ -9,30 +10,20 @@ import java.util.UUID;
 
 @FeignClient(
         name = "calendar-service",
-        url = "${CALENDAR_SERVICE_URL}"
+        url = "${CALENDAR_SERVICE_URL}",
+        configuration = FeignConfig.class
 )
 public interface CalendarClient {
 
     @PostMapping("/api/events")
-    CalendarEventDto createEvent(
-            @RequestHeader("Authorization") String authHeader,
-            @RequestBody CalendarEventDto dto
-    );
+    CalendarEventDto createEvent(@RequestBody CalendarEventDto dto);
 
     @PutMapping("/api/events")
-    CalendarEventDto updateEvent(
-            @RequestHeader("Authorization") String authHeader,
-            @RequestBody CalendarEventDto dto
-    );
+    CalendarEventDto updateEvent(@RequestBody CalendarEventDto dto);
 
     @DeleteMapping("/api/events/{id}")
-    void deleteEvent(
-            @RequestHeader("Authorization") String authHeader,
-            @PathVariable("id") UUID id
-    );
+    void deleteEvent(@PathVariable("id") UUID id);
 
     @GetMapping("/api/events/me")
-    List<CalendarEventDto> getMyEvents(
-            @RequestHeader("Authorization") String authHeader
-    );
+    List<CalendarEventDto> getMyEvents();
 }
