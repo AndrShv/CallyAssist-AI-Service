@@ -1,18 +1,29 @@
 package com.example.project.clients;
 
-import com.example.project.config.FeignClientInterceptor;
+import com.example.project.config.FeignConfig;
 import com.example.project.dto.CalendarEventDto;
 import org.springframework.cloud.openfeign.FeignClient;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.UUID;
 
 @FeignClient(
         name = "calendar-service",
         url = "${CALENDAR_SERVICE_URL}",
-        configuration = FeignClientInterceptor.class
+        configuration = FeignConfig.class
 )
 public interface CalendarClient {
 
     @PostMapping("/api/events")
     CalendarEventDto createEvent(@RequestBody CalendarEventDto dto);
+
+    @PutMapping("/api/events")
+    CalendarEventDto updateEvent(@RequestBody CalendarEventDto dto);
+
+    @DeleteMapping("/api/events/{id}")
+    void deleteEvent(@PathVariable("id") UUID id);
+
+    @GetMapping("/api/events/me")
+    List<CalendarEventDto> getMyEvents();
 }

@@ -42,8 +42,9 @@ public class SecurityConfig {
             "/api/chat/**",
             "/api/subscription/**",
             "/api/chat-message/**",
-             "/api/feedback/**",
-            "/api/events/**"
+            "/api/feedback/**",
+            "/api/events/**",
+            "/api/ai/**"
     };
 
     @Bean
