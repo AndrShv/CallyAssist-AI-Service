@@ -171,18 +171,23 @@ public class AiOrchestratorService {
                     switch (action.toUpperCase()) {
 
                         case "DELETE" -> {
+                            tokenContext.setToken(authHeader);
                             String eventId = finalDecision.getEventId();
+
                             if (eventId == null || eventId.isBlank()) {
                                 log.error("❌ DELETE: eventId is missing");
                                 return;
                             }
 
                             log.info("🗑️ Deleting event: {}", eventId);
+
                             calendarClient.deleteEvent(UUID.fromString(eventId));
+
                             log.info("✅ Event deleted: {}", eventId);
                         }
 
                         case "UPDATE" -> {
+                            tokenContext.setToken(authHeader);
                             String eventId = finalDecision.getEventId();
                             CalendarEventDto updateDto = finalDecision.getEventData();
 
@@ -194,11 +199,14 @@ public class AiOrchestratorService {
                             updateDto.setId(UUID.fromString(eventId));
 
                             log.info("✏️ Updating event: {}", eventId);
+
                             calendarClient.updateEvent(updateDto);
+
                             log.info("✅ Event updated: {}", eventId);
                         }
 
                         case "CREATE" -> {
+                            tokenContext.setToken(authHeader);
                             CalendarEventDto dto = finalDecision.getEventData();
 
                             if (dto == null) {
@@ -237,7 +245,10 @@ public class AiOrchestratorService {
                                 dto.setGoogleAccessToken(googleToken);
                             }
 
+                            dto.setRequestId(UUID.randomUUID().toString());
+
                             CalendarEventDto cached = eventCacheService.get(userId, dto);
+
                             if (cached != null) {
                                 log.info("⚡ EVENT CACHE HIT - skipping");
                                 return;
@@ -294,7 +305,6 @@ public class AiOrchestratorService {
                 decision.setEventId(map.get("eventId") != null ? map.get("eventId").toString() : null);
                 decision.setReply(map.get("reply") != null ? map.get("reply").toString() : null);
 
-                // Парсим eventData если есть
                 if (map.get("eventData") instanceof java.util.Map) {
                     @SuppressWarnings("unchecked")
                     java.util.Map<String, Object> eventMap = (java.util.Map<String, Object>) map.get("eventData");
@@ -314,7 +324,6 @@ public class AiOrchestratorService {
                         dto.setDuration(n.doubleValue());
                     }
 
-                    // participantsEmails — может быть строкой или массивом
                     Object emails = eventMap.get("participantsEmails");
                     if (emails instanceof List<?> list) {
                         dto.setParticipantsEmails(list.stream().map(Object::toString).toList());

@@ -5,10 +5,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class TokenContext {
 
-    private final ThreadLocal<String> tokenHolder = new ThreadLocal<>();
+    private final InheritableThreadLocal<String> tokenHolder = new InheritableThreadLocal<>();
 
     public void setToken(String token) {
-        tokenHolder.set(token);
+        if (token != null) {
+            tokenHolder.set(token);
+        }
     }
 
     public String getToken() {

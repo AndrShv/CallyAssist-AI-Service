@@ -1,6 +1,6 @@
 package com.example.project.clients;
 
-import com.example.project.config.FeignConfig; // Импортируй твой конфиг
+import com.example.project.config.FeignConfig;
 import com.example.project.dto.CalendarEventDto;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.*;
