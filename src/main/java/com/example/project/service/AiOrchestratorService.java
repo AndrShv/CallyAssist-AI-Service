@@ -180,9 +180,7 @@ public class AiOrchestratorService {
                             }
 
                             log.info("🗑️ Deleting event: {}", eventId);
-
-                            calendarClient.deleteEvent(UUID.fromString(eventId));
-
+                            calendarClient.deleteEvent(UUID.fromString(eventId), googleToken);
                             log.info("✅ Event deleted: {}", eventId);
                         }
 

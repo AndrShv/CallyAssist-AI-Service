@@ -23,6 +23,9 @@ public interface CalendarClient {
 
     @DeleteMapping("/api/events/{id}")
     void deleteEvent(@PathVariable("id") UUID id);
+    @DeleteMapping("/api/events/{id}")
+    void deleteEvent(@PathVariable("id") UUID id,
+                     @RequestHeader("X-Google-Token") String googleAccessToken);
 
     @GetMapping("/api/events/me")
     List<CalendarEventDto> getMyEvents();
