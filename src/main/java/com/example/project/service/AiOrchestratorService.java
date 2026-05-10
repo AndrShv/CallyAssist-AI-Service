@@ -4,15 +4,14 @@ import com.example.project.cache.AiCacheService;
 import com.example.project.cache.EventCacheService;
 import com.example.project.clients.CalendarClient;
 import com.example.project.config.TokenContext;
+import com.example.project.dto.AiDecision;
 import com.example.project.dto.CalendarEventDto;
 import com.example.project.enums.EventStatus;
 import com.example.project.enums.EventType;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonProperty;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.genai.Client;
 import com.google.genai.types.GenerateContentResponse;
-import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -59,7 +58,6 @@ public class AiOrchestratorService {
             return cachedAi;
         }
 
-
         final String authHeader = extractAuthHeader();
         if (authHeader == null) {
             log.warn("⚠️ No Authorization header — calendar sync will use google token");
@@ -73,62 +71,63 @@ public class AiOrchestratorService {
             log.error("Failed to serialize events", e);
         }
 
-        String systemPrompt = """
-                Ты — AI-ассистент Cally. Твоя задача: анализировать запрос и возвращать JSON для управления календарём.
-                
-                    КРИТИЧЕСКОЕ ПРАВИЛО ПО EMAIL:
-                    Если пользователь хочет создать встречу с другим человеком (например, "с мамой", "с другом", "встреча с кем-то"), тебе НУЖЕН их email для отправки приглашения.
-                    1. Проверь историю чата (CHAT HISTORY) — возможно, email упоминался ранее.
-                    2. Если email нет — установи "isCommand": false и в поле "reply" вежливо попроси пользователя уточнить email этого человека, объяснив, что без этого приглашение не уйдет.
-                    3. Если email предоставлен или это личное событие (без участников) — устанавливай "isCommand": true и "action": "CREATE".
-                
-                    СПИСОК СОБЫТИЙ ПОЛЬЗОВАТЕЛЯ (JSON):
-                    ""\" + eventsJson + ""\"
-                
-                    ТЕКУЩЕЕ ВРЕМЯ: ""\" + LocalDateTime.now() + ""\"
-                    ТАЙМЗОНА ПО УМОЛЧАНИЮ: Europe/Kyiv
-                    USER_ID: ""\" + userId + ""\"
-                
-                    ПРАВИЛА ГЕНЕРАЦИИ JSON:
-                    1. Ответ — ТОЛЬКО чистый JSON. Без ```json и пояснений.
-                    2. eventId: Для UPDATE и DELETE ОБЯЗАТЕЛЬНО бери UUID (поле "id") из списка событий выше. Для CREATE — null.
-                    3. participantsEmails: Массив строк. Если email найден в контексте — добавь его туда. Если участников нет — [].
-                    4. Перечисления (Enums) — ИСПОЛЬЗУЙ ТОЛЬКО ЭТИ ЗНАЧЕНИЯ:
-                       - eventType: "MEETING", "PERSONAL", "TASK", "OTHER" (выбери подходящее).
-                       - eventStatus: "PLANNED", "COMPLETED", "CANCELLED" (по умолчанию для новых - PLANNED).
-                    5. Расчет времени:
-                       - startTime и endTime в формате "YYYY-MM-DDThh:mm:ss".
-                       - duration: разница в минутах между началом и концом (Double).
-                
-                СТРУКТУРА ОТВЕТА:
-                {
-                  "isCommand": boolean,
-                  "action": "CREATE" | "UPDATE" | "DELETE" | null,
-                  "eventId": "UUID" | null,
-                  "reply": "Твой ответ пользователю на русском",
-                  "eventData": {
-                    "title": "String (не null)",
-                    "description": "String",
-                    "startTime": "2026-05-03T14:00:00",
-                    "endTime": "2026-05-03T15:00:00",
-                    "duration": 60.0,
-                    "eventType": "MEETING",
-                    "eventStatus": "PLANNED",
-                    "timezone": "Europe/Kyiv",
-                    "participantsEmails": [],
-                    "userId": \\""\"" + userId + ""\""
-                      }
-                     }
-                    ""\";
-                    }
-                }
-                
-                Если это просто вопрос или беседа — установи isCommand: false.
-                """;
+        String currentTime = LocalDateTime.now().toString();
+        int currentYear = LocalDateTime.now().getYear();
+
+        String systemPrompt = "Ты — AI-ассистент Cally. Твоя задача: анализировать запрос и возвращать JSON для управления календарём.\n\n"
+
+                + "КРИТИЧЕСКОЕ ПРАВИЛО ПО EMAIL:\n"
+                + "Если пользователь хочет создать встречу с другим человеком (например, 'с мамой', 'с другом', 'встреча с кем-то'), тебе НУЖЕН их email.\n"
+                + "1. Проверь историю чата (CHAT HISTORY) — возможно, email упоминался ранее.\n"
+                + "2. Если email нет — установи 'isCommand': false и попроси email.\n"
+                + "3. Если email предоставлен или это личное событие — 'isCommand': true, 'action': 'CREATE'.\n\n"
+
+                + "СПИСОК СОБЫТИЙ ПОЛЬЗОВАТЕЛЯ (JSON):\n"
+                + eventsJson + "\n\n"
+
+                + "ТЕКУЩЕЕ ВРЕМЯ: " + currentTime + "\n"
+                + "ТЕКУЩИЙ ГОД: " + currentYear + "\n"
+                + "ТАЙМЗОНА ПО УМОЛЧАНИЮ: Europe/Kyiv\n"
+                + "USER_ID: " + userId + "\n\n"
+
+                + "ПРАВИЛА ГЕНЕРАЦИИ JSON:\n"
+                + "1. Ответ — ТОЛЬКО чистый JSON. Без ```json и пояснений.\n"
+                + "2. eventId: Для UPDATE и DELETE ОБЯЗАТЕЛЬНО бери UUID (поле 'id') из списка событий выше. Для CREATE — null.\n"
+                + "3. participantsEmails: Массив строк. Если email найден в контексте — добавь его. Если участников нет — [].\n"
+                + "4. Перечисления — ИСПОЛЬЗУЙ ТОЛЬКО ЭТИ ЗНАЧЕНИЯ:\n"
+                + "   - eventType: 'MEETING', 'PERSONAL', 'TASK', 'OTHER'\n"
+                + "   - eventStatus: 'PLANNED', 'COMPLETED', 'CANCELLED' (для новых — PLANNED)\n"
+                + "5. Расчет времени:\n"
+                + "   - ВСЕГДА используй год " + currentYear + " если пользователь не указал год явно.\n"
+                + "   - startTime и endTime в формате 'YYYY-MM-DDThh:mm:ss'.\n"
+                + "   - duration: разница в минутах между началом и концом (Double).\n"
+                + "   - При UPDATE: ВСЕГДА пересчитывай endTime = новый startTime + duration из оригинального события.\n"
+                + "     НЕ копируй старые startTime/endTime. Если сказано 'в 14:30' — startTime=14:30, endTime=14:30+duration.\n\n"
+
+                + "СТРУКТУРА ОТВЕТА:\n"
+                + "{\n"
+                + "  \"isCommand\": boolean,\n"
+                + "  \"action\": \"CREATE\" | \"UPDATE\" | \"DELETE\" | null,\n"
+                + "  \"eventId\": \"UUID\" | null,\n"
+                + "  \"reply\": \"Твой ответ пользователю на русском\",\n"
+                + "  \"eventData\": {\n"
+                + "    \"title\": \"String (не null)\",\n"
+                + "    \"description\": \"String\",\n"
+                + "    \"startTime\": \"" + currentYear + "-05-03T14:00:00\",\n"
+                + "    \"endTime\": \"" + currentYear + "-05-03T15:00:00\",\n"
+                + "    \"duration\": 60.0,\n"
+                + "    \"eventType\": \"MEETING\",\n"
+                + "    \"eventStatus\": \"PLANNED\",\n"
+                + "    \"timezone\": \"Europe/Kyiv\",\n"
+                + "    \"participantsEmails\": [],\n"
+                + "    \"userId\": \"" + userId + "\"\n"
+                + "  }\n"
+                + "}\n\n"
+                + "Если это просто вопрос или беседа — установи isCommand: false.";
 
         try {
             Client client = Client.builder().apiKey(apiKey).build();
-            String context = buildContext(userId);
+            String context = buildContext(userId, events); // передаём уже загруженные события
 
             GenerateContentResponse response = client.models.generateContent(
                     "gemini-2.5-flash",
@@ -157,7 +156,6 @@ public class AiOrchestratorService {
             final AiDecision finalDecision = decision;
             final String finalReply = reply;
 
-
             CompletableFuture.runAsync(() -> {
                 try {
                     tokenContext.setToken(authHeader);
@@ -171,21 +169,17 @@ public class AiOrchestratorService {
                     switch (action.toUpperCase()) {
 
                         case "DELETE" -> {
-                            tokenContext.setToken(authHeader);
                             String eventId = finalDecision.getEventId();
-
                             if (eventId == null || eventId.isBlank()) {
                                 log.error("❌ DELETE: eventId is missing");
                                 return;
                             }
-
                             log.info("🗑️ Deleting event: {}", eventId);
                             calendarClient.deleteEvent(UUID.fromString(eventId), googleToken);
                             log.info("✅ Event deleted: {}", eventId);
                         }
 
                         case "UPDATE" -> {
-                            tokenContext.setToken(authHeader);
                             String eventId = finalDecision.getEventId();
                             CalendarEventDto updateDto = finalDecision.getEventData();
 
@@ -196,15 +190,18 @@ public class AiOrchestratorService {
 
                             updateDto.setId(UUID.fromString(eventId));
 
+                            updateDto = fixYear(updateDto, currentYear);
+
+                            if (googleToken != null && !googleToken.isBlank()) {
+                                updateDto.setGoogleAccessToken(googleToken);
+                            }
+
                             log.info("✏️ Updating event: {}", eventId);
-
                             calendarClient.updateEvent(updateDto);
-
                             log.info("✅ Event updated: {}", eventId);
                         }
 
                         case "CREATE" -> {
-                            tokenContext.setToken(authHeader);
                             CalendarEventDto dto = finalDecision.getEventData();
 
                             if (dto == null) {
@@ -214,39 +211,33 @@ public class AiOrchestratorService {
 
                             dto.setUserId(userId);
 
+                            dto = fixYear(dto, currentYear);
+
                             if (dto.getEventStatus() == null)
                                 dto.setEventStatus(EventStatus.PLANNED);
-
                             if (dto.getEventType() == null)
                                 dto.setEventType(EventType.TASK);
-
                             if (dto.getTimezone() == null)
                                 dto.setTimezone("Europe/Kyiv");
-
-                            if (dto.getTitle() == null || dto.getTitle().isBlank()) {
+                            if (dto.getTitle() == null || dto.getTitle().isBlank())
                                 dto.setTitle("Встреча " + LocalDateTime.now().toLocalDate());
-                            }
 
                             if (dto.getEndTime() == null
                                     && dto.getStartTime() != null
                                     && dto.getDuration() != null) {
-
                                 dto.setEndTime(dto.getStartTime()
                                         .plusMinutes(dto.getDuration().longValue()));
                             }
 
-                            if (dto.getParticipantsEmails() == null) {
+                            if (dto.getParticipantsEmails() == null)
                                 dto.setParticipantsEmails(new ArrayList<>());
-                            }
 
-                            if (googleToken != null && !googleToken.isBlank()) {
+                            if (googleToken != null && !googleToken.isBlank())
                                 dto.setGoogleAccessToken(googleToken);
-                            }
 
                             dto.setRequestId(UUID.randomUUID().toString());
 
                             CalendarEventDto cached = eventCacheService.get(userId, dto);
-
                             if (cached != null) {
                                 log.info("⚡ EVENT CACHE HIT - skipping");
                                 return;
@@ -256,9 +247,7 @@ public class AiOrchestratorService {
                                     dto.getTitle(), dto.getStartTime(), dto.getEndTime());
 
                             postProcessingService.process(dto, userMessage);
-
                             calendarClient.createEvent(dto);
-
                             eventCacheService.save(userId, dto);
 
                             log.info("✅ Event created: {}", dto.getTitle());
@@ -284,6 +273,36 @@ public class AiOrchestratorService {
         }
     }
 
+    private CalendarEventDto fixYear(CalendarEventDto dto, int correctYear) {
+        if (dto.getStartTime() != null && dto.getStartTime().getYear() < correctYear) {
+            log.warn("⚠️ Fixing wrong year {} → {} for startTime", dto.getStartTime().getYear(), correctYear);
+            dto.setStartTime(dto.getStartTime().withYear(correctYear));
+        }
+        if (dto.getEndTime() != null && dto.getEndTime().getYear() < correctYear) {
+            log.warn("⚠️ Fixing wrong year {} → {} for endTime", dto.getEndTime().getYear(), correctYear);
+            dto.setEndTime(dto.getEndTime().withYear(correctYear));
+        }
+        return dto;
+    }
+
+    private String buildContext(UUID userId, List<CalendarEventDto> events) {
+        List<Object> messages = chatRedisService.getLastMessages(userId);
+        String history = (messages != null) ? messages.toString() : "";
+
+        String eventsJson;
+        try {
+            if (events != null && !events.isEmpty()) {
+                eventsJson = "\nCURRENT USER EVENTS (JSON):\n" + objectMapper.writeValueAsString(events);
+            } else {
+                eventsJson = "\nCURRENT USER EVENTS: No events found.";
+            }
+        } catch (Exception e) {
+            log.error("Failed to serialize events for context: {}", e.getMessage());
+            eventsJson = "\nCURRENT USER EVENTS: Data unavailable.";
+        }
+
+        return "CHAT HISTORY:\n" + history + "\n" + eventsJson;
+    }
     // ── Helpers ────────────────────────────────────────────────────
 
 
@@ -338,7 +357,6 @@ public class AiOrchestratorService {
 
             } catch (Exception e2) {
                 log.error("Lenient parse also failed: {}", e2.getMessage());
-                // Возвращаем просто текстовый ответ
                 AiDecision fallback = new AiDecision();
                 fallback.setCommand(false);
                 fallback.setReply(rawText.length() > 200 ? rawText.substring(0, 200) + "..." : rawText);
@@ -365,26 +383,7 @@ public class AiOrchestratorService {
         }
     }
 
-    private String buildContext(UUID userId) {
-        List<Object> messages = chatRedisService.getLastMessages(userId);
-        String history = (messages != null) ? messages.toString() : "";
 
-        String eventsJson;
-        try {
-            List<CalendarEventDto> myEvents = calendarClient.getMyEvents();
-
-            if (myEvents != null && !myEvents.isEmpty()) {
-                eventsJson = "\nCURRENT USER EVENTS (JSON):\n" + objectMapper.writeValueAsString(myEvents);
-            } else {
-                eventsJson = "\nCURRENT USER EVENTS: No events found.";
-            }
-        } catch (Exception e) {
-            log.error("Failed to fetch events for AI context: {}", e.getMessage());
-            eventsJson = "\nCURRENT USER EVENTS: Data unavailable due to auth or connection error.";
-        }
-
-        return "CHAT HISTORY:\n" + history + "\n" + eventsJson;
-    }
 
     private String cleanJson(String raw) {
         if (raw == null) return "{}";
@@ -394,14 +393,4 @@ public class AiOrchestratorService {
                 .trim();
     }
 
-    @Data
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    private static class AiDecision {
-        @JsonProperty("isCommand")
-        private boolean isCommand;
-        private String action;
-        private String eventId;
-        private String reply;
-        private CalendarEventDto eventData;
-    }
 }
