@@ -16,6 +16,6 @@ public class AiRestController {
 
     @PostMapping("/process")
     public String process(@RequestBody AiRequest request) {
-        return aiOrchestratorService.processRequest(request.message(), request.userId());
+        return aiOrchestratorService.processRequest(request.getMessage(), request.getUserId());
     }
 }

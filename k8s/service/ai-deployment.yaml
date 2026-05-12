@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: ai-service
-          image: ai-service:v7
+          image: ai-service:v8
           ports:
             - containerPort: 8084
           envFrom:

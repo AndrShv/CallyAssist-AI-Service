@@ -48,86 +48,92 @@ public class AiOrchestratorService {
     private String apiKey;
 
     public String processRequest(String userMessage, UUID userId) {
-        log.info("AI processing for user: {}", userId);
-
-        chatRedisService.addUserMessage(userId, userMessage);
-
-        String cachedAi = aiCacheService.getCachedResponse(userMessage);
-        if (cachedAi != null) {
-            log.info("⚡ AI CACHE HIT");
-            return cachedAi;
-        }
-
-        final String authHeader = extractAuthHeader();
-        if (authHeader == null) {
-            log.warn("⚠️ No Authorization header — calendar sync will use google token");
-        }
-
-        List<CalendarEventDto> events = calendarClient.getMyEvents();
-        String eventsJson = "[]";
-        try {
-            eventsJson = objectMapper.writeValueAsString(events);
-        } catch (Exception e) {
-            log.error("Failed to serialize events", e);
-        }
-
-        String currentTime = LocalDateTime.now().toString();
-        int currentYear = LocalDateTime.now().getYear();
-
-        String systemPrompt = "Ты — AI-ассистент Cally. Твоя задача: анализировать запрос и возвращать JSON для управления календарём.\n\n"
-
-                + "КРИТИЧЕСКОЕ ПРАВИЛО ПО EMAIL:\n"
-                + "Если пользователь хочет создать встречу с другим человеком (например, 'с мамой', 'с другом', 'встреча с кем-то'), тебе НУЖЕН их email.\n"
-                + "1. Проверь историю чата (CHAT HISTORY) — возможно, email упоминался ранее.\n"
-                + "2. Если email нет — установи 'isCommand': false и попроси email.\n"
-                + "3. Если email предоставлен или это личное событие — 'isCommand': true, 'action': 'CREATE'.\n\n"
-
-                + "СПИСОК СОБЫТИЙ ПОЛЬЗОВАТЕЛЯ (JSON):\n"
-                + eventsJson + "\n\n"
-
-                + "ТЕКУЩЕЕ ВРЕМЯ: " + currentTime + "\n"
-                + "ТЕКУЩИЙ ГОД: " + currentYear + "\n"
-                + "ТАЙМЗОНА ПО УМОЛЧАНИЮ: Europe/Kyiv\n"
-                + "USER_ID: " + userId + "\n\n"
-
-                + "ПРАВИЛА ГЕНЕРАЦИИ JSON:\n"
-                + "1. Ответ — ТОЛЬКО чистый JSON. Без ```json и пояснений.\n"
-                + "2. eventId: Для UPDATE и DELETE ОБЯЗАТЕЛЬНО бери UUID (поле 'id') из списка событий выше. Для CREATE — null.\n"
-                + "3. participantsEmails: Массив строк. Если email найден в контексте — добавь его. Если участников нет — [].\n"
-                + "4. Перечисления — ИСПОЛЬЗУЙ ТОЛЬКО ЭТИ ЗНАЧЕНИЯ:\n"
-                + "   - eventType: 'MEETING', 'PERSONAL', 'TASK', 'OTHER'\n"
-                + "   - eventStatus: 'PLANNED', 'COMPLETED', 'CANCELLED' (для новых — PLANNED)\n"
-                + "5. Расчет времени:\n"
-                + "   - ВСЕГДА используй год " + currentYear + " если пользователь не указал год явно.\n"
-                + "   - startTime и endTime в формате 'YYYY-MM-DDThh:mm:ss'.\n"
-                + "   - duration: разница в минутах между началом и концом (Double).\n"
-                + "   - При UPDATE: ВСЕГДА пересчитывай endTime = новый startTime + duration из оригинального события.\n"
-                + "     НЕ копируй старые startTime/endTime. Если сказано 'в 14:30' — startTime=14:30, endTime=14:30+duration.\n\n"
-
-                + "СТРУКТУРА ОТВЕТА:\n"
-                + "{\n"
-                + "  \"isCommand\": boolean,\n"
-                + "  \"action\": \"CREATE\" | \"UPDATE\" | \"DELETE\" | null,\n"
-                + "  \"eventId\": \"UUID\" | null,\n"
-                + "  \"reply\": \"Твой ответ пользователю на русском\",\n"
-                + "  \"eventData\": {\n"
-                + "    \"title\": \"String (не null)\",\n"
-                + "    \"description\": \"String\",\n"
-                + "    \"startTime\": \"" + currentYear + "-05-03T14:00:00\",\n"
-                + "    \"endTime\": \"" + currentYear + "-05-03T15:00:00\",\n"
-                + "    \"duration\": 60.0,\n"
-                + "    \"eventType\": \"MEETING\",\n"
-                + "    \"eventStatus\": \"PLANNED\",\n"
-                + "    \"timezone\": \"Europe/Kyiv\",\n"
-                + "    \"participantsEmails\": [],\n"
-                + "    \"userId\": \"" + userId + "\"\n"
-                + "  }\n"
-                + "}\n\n"
-                + "Если это просто вопрос или беседа — установи isCommand: false.";
 
         try {
-            Client client = Client.builder().apiKey(apiKey).build();
-            String context = buildContext(userId, events); // передаём уже загруженные события
+            log.info("AI processing for user: {}", userId);
+
+            chatRedisService.addUserMessage(userId, userMessage);
+
+            String cachedAi = aiCacheService.getCachedResponse(userMessage);
+            if (cachedAi != null) {
+                log.info("⚡ AI CACHE HIT");
+                return cachedAi;
+            }
+
+            final String authHeader = extractAuthHeader();
+
+            if (authHeader == null) {
+                log.warn("⚠️ No Authorization header — calendar sync will use google token");
+            }
+
+            List<CalendarEventDto> events = calendarClient.getMyEvents();
+
+            String eventsJson = "[]";
+            try {
+                eventsJson = objectMapper.writeValueAsString(events);
+            } catch (Exception e) {
+                log.error("Failed to serialize events", e);
+            }
+
+            String currentTime = LocalDateTime.now().toString();
+            int currentYear = LocalDateTime.now().getYear();
+
+            String systemPrompt = "Ты — AI-ассистент Cally. Твоя задача: анализировать запрос и возвращать JSON для управления календарём.\n\n"
+
+                    + "КРИТИЧЕСКОЕ ПРАВИЛО ПО EMAIL:\n"
+                    + "Если пользователь хочет создать встречу с другим человеком (например, 'с мамой', 'с другом', 'встреча с кем-то'), тебе НУЖЕН их email.\n"
+                    + "1. Проверь историю чата (CHAT HISTORY) — возможно, email упоминался ранее.\n"
+                    + "2. Если email нет — установи 'isCommand': false и попроси email.\n"
+                    + "3. Если email предоставлен или это личное событие — 'isCommand': true, 'action': 'CREATE'.\n\n"
+
+                    + "СПИСОК СОБЫТИЙ ПОЛЬЗОВАТЕЛЯ (JSON):\n"
+                    + eventsJson + "\n\n"
+
+                    + "ТЕКУЩЕЕ ВРЕМЯ: " + currentTime + "\n"
+                    + "ТЕКУЩИЙ ГОД: " + currentYear + "\n"
+                    + "ТАЙМЗОНА ПО УМОЛЧАНИЮ: Europe/Kyiv\n"
+                    + "USER_ID: " + userId + "\n\n"
+
+                    + "ПРАВИЛА ГЕНЕРАЦИИ JSON:\n"
+                    + "1. Ответ — ТОЛЬКО чистый JSON. Без ```json и пояснений.\n"
+                    + "2. eventId: Для UPDATE и DELETE ОБЯЗАТЕЛЬНО бери UUID (поле 'id') из списка событий выше. Для CREATE — null.\n"
+                    + "3. participantsEmails: Массив строк. Если email найден в контексте — добавь его. Если участников нет — [].\n"
+                    + "4. Перечисления — ИСПОЛЬЗУЙ ТОЛЬКО ЭТИ ЗНАЧЕНИЯ:\n"
+                    + "   - eventType: 'MEETING', 'PERSONAL', 'TASK', 'OTHER'\n"
+                    + "   - eventStatus: 'PLANNED', 'COMPLETED', 'CANCELLED' (для новых — PLANNED)\n"
+                    + "5. Расчет времени:\n"
+                    + "   - ВСЕГДА используй год " + currentYear + " если пользователь не указал год явно.\n"
+                    + "   - startTime и endTime в формате 'YYYY-MM-DDThh:mm:ss'.\n"
+                    + "   - duration: разница в минутах между началом и концом (Double).\n"
+                    + "   - При UPDATE: ВСЕГДА пересчитывай endTime = новый startTime + duration из оригинального события.\n"
+                    + "     НЕ копируй старые startTime/endTime. Если сказано 'в 14:30' — startTime=14:30, endTime=14:30+duration.\n\n"
+
+                    + "СТРУКТУРА ОТВЕТА:\n"
+                    + "{\n"
+                    + "  \"isCommand\": boolean,\n"
+                    + "  \"action\": \"CREATE\" | \"UPDATE\" | \"DELETE\" | null,\n"
+                    + "  \"eventId\": \"UUID\" | null,\n"
+                    + "  \"reply\": \"Твой ответ пользователю на русском\",\n"
+                    + "  \"eventData\": {\n"
+                    + "    \"title\": \"String (не null)\",\n"
+                    + "    \"description\": \"String\",\n"
+                    + "    \"startTime\": \"" + currentYear + "-05-03T14:00:00\",\n"
+                    + "    \"endTime\": \"" + currentYear + "-05-03T15:00:00\",\n"
+                    + "    \"duration\": 60.0,\n"
+                    + "    \"eventType\": \"MEETING\",\n"
+                    + "    \"eventStatus\": \"PLANNED\",\n"
+                    + "    \"timezone\": \"Europe/Kyiv\",\n"
+                    + "    \"participantsEmails\": [],\n"
+                    + "    \"userId\": \"" + userId + "\"\n"
+                    + "  }\n"
+                    + "}\n\n"
+                    + "Если это просто вопрос или беседа — установи isCommand: false.";
+
+            Client client = Client.builder()
+                    .apiKey(apiKey)
+                    .build();
+
+            String context = buildContext(userId, events);
 
             GenerateContentResponse response = client.models.generateContent(
                     "gemini-2.5-flash",
@@ -136,17 +142,21 @@ public class AiOrchestratorService {
             );
 
             String rawText = cleanJson(response.text());
+
             log.debug("Gemini raw response: {}", rawText);
 
             AiDecision decision = parseDecision(rawText);
 
             String reply = decision.getReply();
+
             if (reply == null || reply.isBlank()) {
                 reply = "Понял, обрабатываю ваш запрос.";
             }
 
             aiCacheService.cacheResponse(userMessage, reply);
+
             chatRedisService.addAiMessage(userId, reply);
+
             chatHistoryService.save(userId, userMessage, reply);
 
             if (!decision.isCommand()) {
@@ -157,10 +167,13 @@ public class AiOrchestratorService {
             final String finalReply = reply;
 
             CompletableFuture.runAsync(() -> {
+
                 try {
+
                     tokenContext.setToken(authHeader);
 
                     String action = finalDecision.getAction();
+
                     if (action == null) {
                         log.warn("Action is null in decision");
                         return;
@@ -169,17 +182,26 @@ public class AiOrchestratorService {
                     switch (action.toUpperCase()) {
 
                         case "DELETE" -> {
+
                             String eventId = finalDecision.getEventId();
+
                             if (eventId == null || eventId.isBlank()) {
                                 log.error("❌ DELETE: eventId is missing");
                                 return;
                             }
+
                             log.info("🗑️ Deleting event: {}", eventId);
-                            calendarClient.deleteEvent(UUID.fromString(eventId), googleToken);
+
+                            calendarClient.deleteEvent(
+                                    UUID.fromString(eventId),
+                                    googleToken
+                            );
+
                             log.info("✅ Event deleted: {}", eventId);
                         }
 
                         case "UPDATE" -> {
+
                             String eventId = finalDecision.getEventId();
                             CalendarEventDto updateDto = finalDecision.getEventData();
 
@@ -197,11 +219,14 @@ public class AiOrchestratorService {
                             }
 
                             log.info("✏️ Updating event: {}", eventId);
+
                             calendarClient.updateEvent(updateDto);
+
                             log.info("✅ Event updated: {}", eventId);
                         }
 
                         case "CREATE" -> {
+
                             CalendarEventDto dto = finalDecision.getEventData();
 
                             if (dto == null) {
@@ -213,41 +238,60 @@ public class AiOrchestratorService {
 
                             dto = fixYear(dto, currentYear);
 
-                            if (dto.getEventStatus() == null)
+                            if (dto.getEventStatus() == null) {
                                 dto.setEventStatus(EventStatus.PLANNED);
-                            if (dto.getEventType() == null)
+                            }
+
+                            if (dto.getEventType() == null) {
                                 dto.setEventType(EventType.TASK);
-                            if (dto.getTimezone() == null)
+                            }
+
+                            if (dto.getTimezone() == null) {
                                 dto.setTimezone("Europe/Kyiv");
-                            if (dto.getTitle() == null || dto.getTitle().isBlank())
+                            }
+
+                            if (dto.getTitle() == null || dto.getTitle().isBlank()) {
                                 dto.setTitle("Встреча " + LocalDateTime.now().toLocalDate());
+                            }
 
                             if (dto.getEndTime() == null
                                     && dto.getStartTime() != null
                                     && dto.getDuration() != null) {
-                                dto.setEndTime(dto.getStartTime()
-                                        .plusMinutes(dto.getDuration().longValue()));
+
+                                dto.setEndTime(
+                                        dto.getStartTime()
+                                                .plusMinutes(dto.getDuration().longValue())
+                                );
                             }
 
-                            if (dto.getParticipantsEmails() == null)
+                            if (dto.getParticipantsEmails() == null) {
                                 dto.setParticipantsEmails(new ArrayList<>());
+                            }
 
-                            if (googleToken != null && !googleToken.isBlank())
+                            if (googleToken != null && !googleToken.isBlank()) {
                                 dto.setGoogleAccessToken(googleToken);
+                            }
 
                             dto.setRequestId(UUID.randomUUID().toString());
 
                             CalendarEventDto cached = eventCacheService.get(userId, dto);
+
                             if (cached != null) {
                                 log.info("⚡ EVENT CACHE HIT - skipping");
                                 return;
                             }
 
-                            log.info("📅 Creating event: title={}, start={}, end={}",
-                                    dto.getTitle(), dto.getStartTime(), dto.getEndTime());
+                            log.info(
+                                    "📅 Creating event: title={}, start={}, end={}",
+                                    dto.getTitle(),
+                                    dto.getStartTime(),
+                                    dto.getEndTime()
+                            );
 
                             postProcessingService.process(dto, userMessage);
+
                             calendarClient.createEvent(dto);
+
                             eventCacheService.save(userId, dto);
 
                             log.info("✅ Event created: {}", dto.getTitle());
@@ -257,18 +301,26 @@ public class AiOrchestratorService {
                     }
 
                 } catch (Exception e) {
-                    log.error("❌ Async Command Error [{}]: {}",
-                            finalDecision.getAction(), e.getMessage(), e);
+
+                    log.error(
+                            "❌ Async Command Error [{}]: {}",
+                            finalDecision.getAction(),
+                            e.getMessage(),
+                            e
+                    );
+
                 } finally {
                     tokenContext.clear();
                 }
 
             }, executor);
 
-            return reply;
+            return finalReply;
 
         } catch (Exception e) {
+
             log.error("CRITICAL AI ERROR", e);
+
             return "Извини, возникла техническая ошибка.";
         }
     }
@@ -387,8 +439,9 @@ public class AiOrchestratorService {
 
     private String cleanJson(String raw) {
         if (raw == null) return "{}";
+
         return raw
-                .replaceAll("(?s)```json(.*?)```", "$1")
+                .replaceAll("(?i)```(json|)?", "")
                 .replaceAll("```", "")
                 .trim();
     }
