@@ -1,5 +1,6 @@
 package com.example.project.rest;
 
+import com.example.project.dto.AiRequest;
 import com.example.project.service.AiOrchestratorService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -14,7 +15,7 @@ public class AiRestController {
     private final AiOrchestratorService aiOrchestratorService;
 
     @PostMapping("/process")
-    public String process(@RequestParam String message, @RequestParam UUID userId) {
-        return aiOrchestratorService.processRequest(message, userId);
+    public String process(@RequestBody AiRequest request) {
+        return aiOrchestratorService.processRequest(request.getMessage(), request.getUserId());
     }
 }
